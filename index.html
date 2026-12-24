@@ -63,6 +63,7 @@ button,.btn{font:inherit;font-weight:700;padding:13px;border-radius:12px;border:
     <label>Entrada<input type="time" id="ini" required></label>
     <label>Salida<input type="time" id="fin" required></label>
   </div>
+  <label style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="festivo" style="width:22px;min-height:22px;margin:0;-webkit-appearance:auto;appearance:auto">Festivo (todo cuenta como extra)</label>
   <label>Notas (opcional)<input id="nota" maxlength="80"></label>
   <button id="guardar">Guardar</button>
 </form>
@@ -94,6 +95,19 @@ const minutos = r => {
   const m = t => +t.slice(0, 2) * 60 + +t.slice(3, 5);
   return (m(r.fin) - m(r.ini) + 1440) % 1440;   // admite turnos que pasan de medianoche
 };
+// Horario normal: lunes a viernes, 09:00-14:00 y 16:00-19:00. Lo demás es extra.
+const HORARIO = [[9 * 60, 14 * 60], [16 * 60, 19 * 60]];
+const extra = r => {
+  const ini = +r.ini.slice(0, 2) * 60 + +r.ini.slice(3, 5), base = Date.parse(r.fecha);
+  let n = 0;
+  for (let t = ini; t < ini + minutos(r); t++) {
+    const dia = new Date(base + Math.floor(t / 1440) * 86400000).getUTCDay(), m = t % 1440;
+    const libre = dia === 0 || dia === 6 || (r.festivo && t < 1440);
+    if (libre || !HORARIO.some(([a, b]) => m >= a && m < b)) n++;
+  }
+  return n;
+};
+const suma = (l, f) => l.reduce((s, r) => s + f(r), 0);
 const hm = n => Math.floor(n / 60) + ' h ' + String(n % 60).padStart(2, '0') + ' min';
 const fechaES = f => f.split('-').reverse().join('/');
 const hoy = () => { const d = new Date(); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10) };
@@ -117,10 +131,12 @@ function pintar() {
       el('span', new Date(r.fecha + 'T12:00').toLocaleDateString('es-ES', { weekday: 'short' })));
     cab.append(el('strong', r.local), el('span', hm(minutos(r)), 'dur'));
     info.append(cab, el('small', `${r.ini} – ${r.fin}`), el('small', r.nota), acc);
+    if (extra(r)) acc.before(el('small', `Extra: ${hm(extra(r))}`, 'dur'));
     const ed = el('button', 'Editar', 'sec'), bo = el('button', 'Borrar', 'del');
     ed.onclick = () => {
       editando = r.id;
       for (const k of ['fecha', 'local', 'ini', 'fin', 'nota']) $(k).value = r[k];
+      $('festivo').checked = !!r.festivo;
       $('guardar').textContent = 'Guardar cambios';
       scrollTo({ top: 0, behavior: 'smooth' });
     };
@@ -137,10 +153,10 @@ function pintar() {
 
   const total = l.reduce((s, r) => s + minutos(r), 0);
   $('grande').textContent = hm(total);
-  $('resumen').textContent = `${l.length} ${l.length === 1 ? 'registro' : 'registros'} este mes`;
+  $('resumen').textContent = `${l.length} ${l.length === 1 ? 'registro' : 'registros'} este mes · Extra: ${hm(suma(l, extra))}`;
   $('totales').replaceChildren(...Object.entries(porLocal(l)).sort((a, b) => b[1] - a[1]).flatMap(([n, m]) => {
     const d = el('div', '', 'tot'), barra = el('div', '', 'barra'), i = el('i');
-    d.append(el('span', n), el('strong', hm(m)));
+    d.append(el('span', n), el('strong', `${hm(m)} (extra ${hm(suma(l.filter(r => r.local === n), extra))})`));
     i.style.width = (m / total * 100) + '%';
     barra.append(i);
     return [d, barra];
@@ -153,6 +169,7 @@ $('f').onsubmit = e => {
   e.preventDefault();
   const r = { id: editando ?? Date.now() };
   for (const k of ['fecha', 'local', 'ini', 'fin', 'nota']) r[k] = $(k).value.trim();
+  r.festivo = $('festivo').checked;
   if (!r.local) return alert('Escribe el nombre del local.');
   if (r.ini === r.fin) return alert('La entrada y la salida no pueden ser iguales.');
   datos = datos.filter(x => x.id !== r.id).concat(r);
@@ -161,6 +178,7 @@ $('f').onsubmit = e => {
   $('guardar').textContent = 'Guardar';
   $('mes').value = r.fecha.slice(0, 7);
   $('local').value = $('ini').value = $('fin').value = $('nota').value = '';
+  $('festivo').checked = false;
   pintar();
 };
 
@@ -172,8 +190,8 @@ function crearPDF(lista, mes, nombre) {
   const txt = (x, s, t = 10, b = false) => c += `BT /${b ? 'F2' : 'F1'} ${t} Tf ${x} ${y} Td (${limpio(s)}) Tj ET\n`;
   const raya = () => c += `0.5 w 40 ${y - 5} m 555 ${y - 5} l S\n`;
   const cabecera = () => {
-    txt(40, 'Fecha', 10, true); txt(105, 'Local', 10, true); txt(275, 'Entrada', 10, true);
-    txt(325, 'Salida', 10, true); txt(370, 'Horas', 10, true); txt(440, 'Notas', 10, true);
+    [['Fecha', 40], ['Local', 105], ['Entrada', 245], ['Salida', 292], ['Horas', 338], ['Extra', 410], ['Notas', 482]]
+      .forEach(([t, x]) => txt(x, t, 10, true));
     raya(); y -= 20;
   };
   const nueva = tabla => { if (c) paginas.push(c); c = ''; y = 800; if (tabla) cabecera(); };
@@ -185,21 +203,24 @@ function crearPDF(lista, mes, nombre) {
   y -= 14; cabecera();
   for (const r of lista) {
     if (y < 60) nueva(true);
-    txt(40, fechaES(r.fecha)); txt(105, corta(r.local, 28)); txt(275, r.ini);
-    txt(325, r.fin); txt(370, hm(minutos(r))); txt(440, corta(r.nota, 21));
+    txt(40, fechaES(r.fecha)); txt(105, corta(r.local, 24)); txt(245, r.ini);
+    txt(292, r.fin); txt(338, hm(minutos(r))); txt(410, hm(extra(r))); txt(482, corta(r.nota, 13));
     // las notas largas siguen debajo para no perder texto
-    for (let i = 19; i < r.nota.length && r.nota.length > 21; i += 1000) { y -= 13; txt(105, 'Nota: ' + r.nota, 9); }
-    if (r.local.length > 28) { y -= 13; txt(105, 'Local: ' + r.local, 9); }
+    for (let i = 0; i < 1 && r.nota.length > 13; i += 1000) { y -= 13; txt(105, 'Nota: ' + r.nota, 9); }
+    if (r.local.length > 24) { y -= 13; txt(105, 'Local: ' + r.local, 9); }
+    if (r.festivo) { y -= 13; txt(105, 'Festivo', 9); }
     y -= 18;
   }
   if (y < 100) nueva(false);
-  y -= 10; txt(40, 'Total por local', 12, true); y -= 18;
+  y -= 10; txt(40, 'Total por local', 12, true); txt(338, 'Horas', 10, true); txt(410, 'Extra', 10, true); y -= 18;
   for (const [n, m] of Object.entries(porLocal(lista))) {
     if (y < 60) nueva(false);
-    txt(40, n); txt(370, hm(m)); y -= 16;
+    txt(40, n); txt(338, hm(m)); txt(410, hm(suma(lista.filter(r => r.local === n), extra))); y -= 16;
   }
   if (y < 60) nueva(false);
-  y -= 6; txt(40, 'TOTAL DEL MES', 12, true); txt(370, hm(lista.reduce((s, r) => s + minutos(r), 0)), 12, true);
+  y -= 6; txt(40, 'TOTAL DEL MES', 12, true); txt(338, hm(suma(lista, minutos)), 11, true); txt(410, hm(suma(lista, extra)), 11, true);
+  y -= 22; if (y < 40) nueva(false);
+  txt(40, 'Horario normal: lunes a viernes, 09:00-14:00 y 16:00-19:00. Fuera de ese horario, fines de semana y festivos: extra.', 8);
   paginas.push(c);
 
   const obj = ['<</Type/Catalog/Pages 2 0 R>>', ''];
