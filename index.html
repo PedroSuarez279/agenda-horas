@@ -95,15 +95,18 @@ const minutos = r => {
   const m = t => +t.slice(0, 2) * 60 + +t.slice(3, 5);
   return (m(r.fin) - m(r.ini) + 1440) % 1440;   // admite turnos que pasan de medianoche
 };
-// Horario normal: lunes a viernes, 09:00-14:00 y 16:00-19:00. Lo demás es extra.
+// Horario normal: L-V 09:00-14:00 y 16:00-19:00. Sábado y domingo se trabaja 13:00-22:00
+// y la última hora (21:00-22:00) es extra. Fuera del horario normal, todo es extra.
 const HORARIO = [[9 * 60, 14 * 60], [16 * 60, 19 * 60]];
+const FINDE = [[13 * 60, 21 * 60]];
 const extra = r => {
   const ini = +r.ini.slice(0, 2) * 60 + +r.ini.slice(3, 5), base = Date.parse(r.fecha);
   let n = 0;
   for (let t = ini; t < ini + minutos(r); t++) {
     const dia = new Date(base + Math.floor(t / 1440) * 86400000).getUTCDay(), m = t % 1440;
-    const libre = dia === 0 || dia === 6 || (r.festivo && t < 1440);
-    if (libre || !HORARIO.some(([a, b]) => m >= a && m < b)) n++;
+    const libre = r.festivo && t < 1440;
+    const tramos = dia === 0 || dia === 6 ? FINDE : HORARIO;
+    if (libre || !tramos.some(([a, b]) => m >= a && m < b)) n++;
   }
   return n;
 };
@@ -220,7 +223,7 @@ function crearPDF(lista, mes, nombre) {
   if (y < 60) nueva(false);
   y -= 6; txt(40, 'TOTAL DEL MES', 12, true); txt(338, hm(suma(lista, minutos)), 11, true); txt(410, hm(suma(lista, extra)), 11, true);
   y -= 22; if (y < 40) nueva(false);
-  txt(40, 'Horario normal: lunes a viernes, 09:00-14:00 y 16:00-19:00. Fuera de ese horario, fines de semana y festivos: extra.', 8);
+  txt(40, 'Horario normal: L-V 09:00-14:00 y 16:00-19:00; sábado y domingo 13:00-21:00. Lo demás y festivos: extra.', 8);
   paginas.push(c);
 
   const obj = ['<</Type/Catalog/Pages 2 0 R>>', ''];
